@@ -1,4 +1,4 @@
-"""CLI sans dépendances : ISBN, SQLite, Google Books et exports."""
+"""CLI sans dépendances : ISBN, SQLite, BnF, Google Books et exports."""
 import argparse
 import csv
 import io
@@ -10,6 +10,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 
 
 class InventoryError(Exception):
@@ -31,7 +32,7 @@ def normalize_isbn(value):
     return value
 
 
-def lookup(isbn):
+def lookup_google(isbn):
     url = 'https://www.googleapis.com/books/v1/volumes?' + urllib.parse.urlencode({'q': 'isbn:' + isbn})
     request = urllib.request.Request(url, headers={'User-Agent': 'bdtheque-cli/0.1'})
     try:
@@ -52,6 +53,79 @@ def lookup(isbn):
         return None
     except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
         raise InventoryError(f'Recherche bibliographique indisponible : {exc}') from exc
+
+
+def lookup_bnf(isbn):
+    params = {'version': '1.2', 'operation': 'searchRetrieve',
+              'query': f'bib.fuzzyISBN all "{isbn}"',
+              'recordSchema': 'unimarcXchange', 'maximumRecords': 10}
+    request = urllib.request.Request('https://catalogue.bnf.fr/api/SRU?' +
+                                     urllib.parse.urlencode(params),
+                                     headers={'User-Agent': 'bdtheque-cli/0.1'})
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            root = ET.parse(response).getroot()
+        if root.find('.//{http://www.loc.gov/zing/srw/diagnostic/}diagnostic') is not None:
+            raise InventoryError('Diagnostic SRU BnF')
+        for record in root.findall('.//{*}record'):
+            fields = record.findall('./{*}datafield')
+            def values(tags, codes):
+                return [node.text.strip() for field in fields if field.get('tag') in tags
+                        for node in field.findall('./{*}subfield')
+                        if node.get('code') in codes and node.text and node.text.strip()]
+            identifiers = []
+            for value in values(('010', '073'), ('a',)):
+                try:
+                    identifiers.append(normalize_isbn(value))
+                except InventoryError:
+                    pass
+            if isbn not in identifiers:
+                continue
+            title = ' '.join(values(('200',), ('a', 'h', 'i', 'e')))
+            if title:
+                return {'title': title,
+                        'authors': ', '.join(values(('200',), ('f', 'g'))),
+                        'publisher': ', '.join(values(('210', '214'), ('c',))),
+                        'published_date': ', '.join(values(('210', '214'), ('d',))),
+                        'source': 'bnf'}
+        return None
+    except (ET.ParseError, urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+        raise InventoryError(f'BnF indisponible : {exc}') from exc
+
+
+def lookup(isbn):
+    errors = []
+    for provider in (lookup_bnf, lookup_google):
+        try:
+            result = provider(isbn)
+            if result:
+                return result
+        except InventoryError as exc:
+            errors.append(str(exc))
+    if errors:
+        raise InventoryError(' ; '.join(errors))
+    return None
+
+
+def enrich(db, copy_id):
+    row = get_copy(db, copy_id)
+    if not row['isbn']:
+        raise InventoryError('Cette fiche ne possède pas d’ISBN')
+    metadata = lookup(row['isbn'])
+    if not metadata:
+        raise InventoryError('ISBN absent des sources bibliographiques')
+    updates = {field: metadata[field] for field in
+               ('title', 'authors', 'publisher', 'published_date')
+               if not row[field] and metadata.get(field)}
+    if updates:
+        with db:
+            for field, value in updates.items():
+                db.execute(f'UPDATE editions SET {field}=? WHERE id=?', (value, row['edition_id']))
+            db.execute('UPDATE editions SET source=?, needs_review=1 WHERE id=?',
+                       (metadata['source'], row['edition_id']))
+    result = get_copy(db, copy_id)
+    result['enriched_fields'] = list(updates)
+    return result
 
 
 def connect(path):
@@ -100,7 +174,7 @@ def add(db, args, isbn):
         try:
             metadata = lookup(isbn) or {}
             if not metadata:
-                warning = 'ISBN absent de Google Books : fiche à compléter'
+                warning = 'ISBN absent des sources bibliographiques : fiche à compléter'
         except InventoryError as exc:
             warning = str(exc) + ' ; fiche conservée à compléter'
     with db:
@@ -141,7 +215,7 @@ def parser():
     for field in ('series', 'location', 'query'):
         sub.add_argument('--' + field)
     sub.add_argument('--needs-review', action='store_true')
-    for name in ('show', 'edit', 'remove'):
+    for name in ('show', 'edit', 'remove', 'enrich'):
         sub = subs.add_parser(name)
         sub.add_argument('id', type=int, help='Identifiant d’exemplaire')
         if name == 'edit':
@@ -166,7 +240,7 @@ def run(args):
     if args.command == 'lookup':
         result = lookup(normalize_isbn(args.isbn))
         if result is None:
-            raise InventoryError('ISBN absent de Google Books')
+            raise InventoryError('ISBN absent des sources bibliographiques')
         emit(result, args.json)
         return 0
     db = connect(args.db)
@@ -189,6 +263,8 @@ def run(args):
             return 1 if errors else 0
         if args.command == 'add':
             emit(add(db, args, normalize_isbn(args.isbn) if args.isbn else None), args.json)
+        elif args.command == 'enrich':
+            emit(enrich(db, args.id), args.json)
         elif args.command == 'show':
             emit(get_copy(db, args.id), args.json)
         elif args.command == 'edit':

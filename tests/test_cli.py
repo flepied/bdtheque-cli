@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from bdtheque.cli import main, normalize_isbn, InventoryError, lookup
+from bdtheque.cli import main, normalize_isbn, InventoryError, lookup, lookup_bnf, lookup_google
 
 
 class InventoryTests(unittest.TestCase):
@@ -63,7 +63,52 @@ class InventoryTests(unittest.TestCase):
     def test_lookup_rejects_wrong_edition(self):
         response = io.StringIO(json.dumps({'items': [{'volumeInfo': {'title': 'Autre', 'industryIdentifiers': [{'identifier': '9783161484100'}]}}]}))
         with patch('urllib.request.urlopen', return_value=response):
-            self.assertIsNone(lookup('9780306406157'))
+            self.assertIsNone(lookup_google('9780306406157'))
+
+    def test_bnf_isbn_and_fields(self):
+        xml = '<root xmlns:m="info:lc/xmlns/marcxchange-v2"><m:record>'
+        for tag, code, text in [('010', 'a', '0-306-40615-2'),
+                                ('200', 'a', 'Titre BnF'), ('200', 'f', 'Auteur'),
+                                ('210', 'c', 'Éditeur'), ('210', 'd', 'DL 2020')]:
+            xml += f'<m:datafield tag="{tag}"><m:subfield code="{code}">{text}</m:subfield></m:datafield>'
+        xml += '</m:record></root>'
+        with patch('urllib.request.urlopen', return_value=io.StringIO(xml)):
+            result = lookup_bnf('9780306406157')
+        self.assertEqual(result['title'], 'Titre BnF')
+        self.assertEqual(result['publisher'], 'Éditeur')
+        with patch('urllib.request.urlopen', return_value=io.StringIO(xml)):
+            self.assertIsNone(lookup_bnf('9783161484100'))
+
+    def test_lookup_fallback(self):
+        metadata = {'title': 'Secours', 'source': 'google-books'}
+        with patch('bdtheque.cli.lookup_bnf', side_effect=InventoryError('HTTP 429')), \
+             patch('bdtheque.cli.lookup_google', return_value=metadata):
+            self.assertEqual(lookup('9780306406157'), metadata)
+        with patch('bdtheque.cli.lookup_bnf', return_value=metadata), \
+             patch('bdtheque.cli.lookup_google') as google:
+            self.assertEqual(lookup('9780306406157'), metadata)
+            google.assert_not_called()
+
+    def test_enrich_preserves_fields_and_updates_shared_edition(self):
+        self.call('add', '9780306406157', '--offline', '--title', 'Titre manuel', '--location', 'Salon')
+        self.call('add', '9780306406157', '--offline', '--allow-duplicate')
+        self.call('edit', '1', '--reviewed')
+        with patch('bdtheque.cli.lookup', return_value={
+                'title': 'Titre distant', 'authors': 'Auteur', 'source': 'bnf'}):
+            code, out, _ = self.call('enrich', '1')
+        self.assertEqual(code, 0)
+        result = json.loads(out)
+        self.assertEqual(result['title'], 'Titre manuel')
+        self.assertEqual(result['enriched_fields'], ['authors'])
+        self.assertEqual(result['location'], 'Salon')
+        self.assertEqual(result['needs_review'], 1)
+        self.assertEqual(json.loads(self.call('show', '2')[1])['authors'], 'Auteur')
+        self.assertEqual(len(json.loads(self.call('list')[1])), 2)
+        with patch('bdtheque.cli.lookup', side_effect=InventoryError('indisponible')):
+            self.assertEqual(self.call('enrich', '1')[0], 1)
+        self.assertEqual(json.loads(self.call('show', '1')[1])['authors'], 'Auteur')
+        self.call('add', '--title', 'Sans ISBN')
+        self.assertEqual(self.call('enrich', '3')[0], 1)
 
 
 if __name__ == '__main__':

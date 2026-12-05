@@ -26,6 +26,7 @@ python3 -m venv .venv
 
 ```bash
 python3 -m bdtheque lookup 9780306406157
+python3 -m bdtheque enrich 1
 python3 -m bdtheque add --title "Album sans ISBN" --series "Ma série" --volume 2
 python3 -m bdtheque add 9780306406157 --offline
 python3 -m bdtheque add 9780306406157 --allow-duplicate
@@ -42,7 +43,9 @@ python3 -m bdtheque remove 1
 
 `--db` et `--json` se placent **avant** la sous-commande. `BDTHEQUE_DB` configure également le chemin. Par défaut : `$XDG_DATA_HOME/bdtheque/inventory.sqlite3`, ou `~/.local/share/bdtheque/inventory.sqlite3`.
 
-Les ISBN-10 et ISBN-13 sont validés ; les ISBN-10 sont normalisés en ISBN-13. Les codes EAN hors livres sont refusés. Google Books est interrogé par ISBN avec un délai maximal de 15 secondes ; une fiche n’est retenue que si son ISBN correspond. La disponibilité réelle des métadonnées dépend du service. L’ISBN est transmis à Google lors de la recherche ; `--offline` évite cet appel.
+Les ISBN-10 et ISBN-13 sont validés ; les ISBN-10 sont normalisés en ISBN-13. Les codes EAN hors livres sont refusés. La BnF est interrogée par ISBN, puis Google Books si aucune notice exploitable n’est trouvée ou si la BnF est indisponible. Chaque appel a un délai maximal de 15 secondes ; une fiche n’est retenue que si son ISBN correspond. La disponibilité réelle des métadonnées dépend du service. L’ISBN est transmis aux services interrogés lors de la recherche ; `--offline` évite cet appel.
+
+`enrich ID` complète les champs vides (titre, auteurs, éditeur, date) de l’édition de cet exemplaire sans écraser les champs renseignés. Les autres exemplaires de cette édition en bénéficient aussi. La fiche reste à vérifier. Aucun exemplaire n’est créé. Les séries et tomes restent manuels. Il n’y a pas encore de cache, d’enrichissement par lot ni de nouvelle tentative automatique après un HTTP 429.
 
 Une absence de résultat ou une panne réseau conserve une fiche à compléter avec un avertissement. Toutes les nouvelles éditions sont à vérifier. Série et tome se renseignent explicitement : ils ne sont pas déduits du titre. Un doublon est refusé sauf avec `--allow-duplicate`, qui crée un second exemplaire de la même édition.
 

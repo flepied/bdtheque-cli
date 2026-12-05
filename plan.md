@@ -17,7 +17,7 @@ Objectif : inventorier les BD physiques avec un CLI Python utilisable par une do
 - [x] Suppression d’un exemplaire.
 - [x] Export CSV et JSON, sorties JSON et JSONL pour l’agent.
 - [x] Documentation et skill `skills/bdtheque/SKILL.md` fourni dans le dépôt.
-- [x] Six tests automatisés réussis, avec base temporaire et service bibliographique simulé.
+- [x] Neuf tests automatisés réussis, avec base temporaire et service bibliographique simulé.
 - [x] Validation du format du skill.
 
 ## Priorité 1 — Valider l’usage réel
@@ -32,10 +32,15 @@ Critère de réussite : chaque exemplaire du lot pilote est retrouvé dans la ba
 
 ## Priorité 2 — Compléter et fiabiliser les fiches
 
-- [ ] Ajouter une commande d’enrichissement des fiches existantes à partir de leur ISBN, en préservant les corrections manuelles par défaut.
+- [x] Ajouter `enrich ID` : compléter les champs vides par ISBN sans écraser les champs renseignés.
+- [x] Interroger la BnF en premier, puis Google Books en secours ; vérifier l’ISBN de chaque notice.
+- [ ] Ajouter Open Library entre la BnF et Google Books.
+- [ ] Ajouter un cache local avec expiration et une limitation de cadence ; ne pas mémoriser les erreurs comme des absences de résultat.
+- [ ] Gérer les HTTP 429 avec attente bornée et prise en compte de Retry-After.
+- [ ] Ajouter un enrichissement par lot des éditions incomplètes, avec rapport des échecs.
 - [ ] Permettre d’ajouter ou de corriger un ISBN sur une fiche existante, avec validation et gestion des collisions entre éditions.
 - [ ] Permettre de corriger l’association d’un exemplaire à une édition et de fusionner des fiches créées en double.
-- [ ] Évaluer la couverture Google Books sur le lot pilote avant de choisir une éventuelle source bibliographique complémentaire.
+- [ ] Comparer la couverture BnF, Open Library et Google Books sur les ISBN du lot pilote ; vérifier séries, tomes et rééditions.
 - [ ] Décider si les couvertures apportent une utilité dans le CLI ou pour l’agent ; elles ne sont actuellement ni récupérées ni stockées.
 
 Critère de réussite : une fiche incomplète peut être finalisée sans devoir supprimer puis recréer son exemplaire.
