@@ -1,4 +1,6 @@
-"""CLI sans dépendances : ISBN, SQLite, BnF, Google Books et exports."""
+"""CLI : ISBN, SQLite, BnF, Google Books et exports."""
+from dotenv import load_dotenv
+
 import argparse
 import csv
 import io
@@ -33,7 +35,11 @@ def normalize_isbn(value):
 
 
 def lookup_google(isbn):
-    url = 'https://www.googleapis.com/books/v1/volumes?' + urllib.parse.urlencode({'q': 'isbn:' + isbn})
+    params = {'q': 'isbn:' + isbn}
+    api_key = os.environ.get('GOOGLE_BOOKS_API_KEY', '').strip()
+    if api_key:
+        params['key'] = api_key
+    url = 'https://www.googleapis.com/books/v1/volumes?' + urllib.parse.urlencode(params)
     request = urllib.request.Request(url, headers={'User-Agent': 'bdtheque-cli/0.1'})
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
@@ -52,7 +58,10 @@ def lookup_google(isbn):
                         'source': 'google-books'}
         return None
     except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
-        raise InventoryError(f'Recherche bibliographique indisponible : {exc}') from exc
+        message = str(exc)
+        if api_key:
+            message = message.replace(api_key, '[clé masquée]').replace(urllib.parse.quote_plus(api_key), '[clé masquée]')
+        raise InventoryError(f'Recherche bibliographique indisponible : {message}') from exc
 
 
 def lookup_bnf(isbn):
@@ -93,15 +102,58 @@ def lookup_bnf(isbn):
         raise InventoryError(f'BnF indisponible : {exc}') from exc
 
 
+def lookup_openlibrary(isbn):
+    key = 'ISBN:' + isbn
+    params = urllib.parse.urlencode({'bibkeys': key, 'format': 'json', 'jscmd': 'data'})
+    request = urllib.request.Request('https://openlibrary.org/api/books?' + params,
+                                     headers={'User-Agent': 'bdtheque-cli/0.1'})
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            info = json.load(response).get(key)
+        if not info:
+            return None
+        identifiers = info.get('identifiers', {})
+        matches = []
+        for value in identifiers.get('isbn_10', []) + identifiers.get('isbn_13', []):
+            try:
+                matches.append(normalize_isbn(value))
+            except InventoryError:
+                pass
+        if isbn not in matches:
+            return None
+        return {'title': info.get('title', ''),
+                'authors': ', '.join(a['name'] for a in info.get('authors', []) if a.get('name')),
+                'publisher': ', '.join(p['name'] for p in info.get('publishers', []) if p.get('name')),
+                'published_date': info.get('publish_date', ''), 'source': 'open-library'}
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+        raise InventoryError(f'Open Library indisponible : {exc}') from exc
+
+
+METADATA_FIELDS = ('title', 'authors', 'publisher', 'published_date')
+
+
 def lookup(isbn):
-    errors = []
-    for provider in (lookup_bnf, lookup_google):
+    errors, sources, metadata = [], [], {}
+    for provider in (lookup_bnf, lookup_openlibrary, lookup_google):
         try:
             result = provider(isbn)
             if result:
-                return result
+                contributed = False
+                for field in METADATA_FIELDS:
+                    if not metadata.get(field) and result.get(field):
+                        metadata[field] = result[field]
+                        contributed = True
+                if contributed:
+                    sources.append(result['source'])
+                if all(metadata.get(field) for field in METADATA_FIELDS):
+                    break
         except InventoryError as exc:
             errors.append(str(exc))
+    if metadata:
+        metadata['source'] = ', '.join(sources)
+        if errors:
+            metadata['warning'] = ' ; '.join(errors)
+        return metadata
     if errors:
         raise InventoryError(' ; '.join(errors))
     return None
@@ -125,6 +177,8 @@ def enrich(db, copy_id):
                        (metadata['source'], row['edition_id']))
     result = get_copy(db, copy_id)
     result['enriched_fields'] = list(updates)
+    if metadata.get('warning'):
+        result['warning'] = metadata['warning']
     return result
 
 
@@ -175,6 +229,8 @@ def add(db, args, isbn):
             metadata = lookup(isbn) or {}
             if not metadata:
                 warning = 'ISBN absent des sources bibliographiques : fiche à compléter'
+            elif metadata.get('warning'):
+                warning = metadata['warning']
         except InventoryError as exc:
             warning = str(exc) + ' ; fiche conservée à compléter'
     with db:
@@ -317,6 +373,7 @@ def run(args):
 
 
 def main(argv=None):
+    load_dotenv(dotenv_path=Path.cwd() / '.env', override=False)
     args = parser().parse_args(argv)
     try:
         return run(args)

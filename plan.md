@@ -4,7 +4,7 @@ Objectif : inventorier les BD physiques avec un CLI Python utilisable par une do
 
 ## Implémenté
 
-- [x] CLI Python sans dépendances à l’exécution.
+- [x] CLI Python avec `python-dotenv` pour charger le `.env` du dossier courant.
 - [x] Stockage SQLite séparant les éditions et les exemplaires physiques.
 - [x] Validation des ISBN-10 et ISBN-13, normalisation en ISBN-13.
 - [x] Recherche de métadonnées Google Books avec vérification de l’ISBN retourné.
@@ -17,7 +17,7 @@ Objectif : inventorier les BD physiques avec un CLI Python utilisable par une do
 - [x] Suppression d’un exemplaire.
 - [x] Export CSV et JSON, sorties JSON et JSONL pour l’agent.
 - [x] Documentation et skill `skills/bdtheque/SKILL.md` fourni dans le dépôt.
-- [x] Neuf tests automatisés réussis, avec base temporaire et service bibliographique simulé.
+- [x] Treize tests automatisés réussis, avec base temporaire et service bibliographique simulé.
 - [x] Validation du format du skill.
 
 ## Priorité 1 — Valider l’usage réel
@@ -34,7 +34,8 @@ Critère de réussite : chaque exemplaire du lot pilote est retrouvé dans la ba
 
 - [x] Ajouter `enrich ID` : compléter les champs vides par ISBN sans écraser les champs renseignés.
 - [x] Interroger la BnF en premier, puis Google Books en secours ; vérifier l’ISBN de chaque notice.
-- [ ] Ajouter Open Library entre la BnF et Google Books.
+- [x] Ajouter Open Library entre la BnF et Google Books.
+- [x] Compléter les champs manquants auprès des sources suivantes, sans remplacer les valeurs déjà trouvées ; signaler les erreurs même si une notice partielle est conservée.
 - [ ] Ajouter un cache local avec expiration et une limitation de cadence ; ne pas mémoriser les erreurs comme des absences de résultat.
 - [ ] Gérer les HTTP 429 avec attente bornée et prise en compte de Retry-After.
 - [ ] Ajouter un enrichissement par lot des éditions incomplètes, avec rapport des échecs.

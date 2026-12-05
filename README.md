@@ -1,10 +1,18 @@
 # Bédéthèque CLI
 
-Inventorier des BD physiques avec Python 3.10+, une douchette clavier et SQLite. Aucune dépendance à l’exécution. Le prototype mobile est indépendant de ce projet.
+Inventorier des BD physiques avec Python 3.10+, une douchette clavier et SQLite. La configuration `.env` utilise `python-dotenv`. Le prototype mobile est indépendant de ce projet.
 
 ## Démarrer
 
-Depuis ce dossier, sans installation :
+Installer le projet et sa dépendance dans un environnement virtuel :
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+```
+
+Depuis ce dossier :
 
 ```bash
 python3 -m bdtheque --help
@@ -14,11 +22,9 @@ python3 -m bdtheque scan --location Salon
 
 Une douchette USB/Bluetooth configurée en mode clavier saisit un ISBN puis Entrée. `scan` lit une ligne à la fois jusqu’à Ctrl-D. Il conserve les ajouts réussis, poursuit après un code invalide et retourne 1 si au moins une ligne échoue. Il ne décode pas les images ni la caméra.
 
-Installation facultative dans un environnement virtuel :
+L’exécutable installé est également disponible sans activer l’environnement :
 
 ```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install -e .
 .venv/bin/bdtheque --help
 ```
 
@@ -43,13 +49,56 @@ python3 -m bdtheque remove 1
 
 `--db` et `--json` se placent **avant** la sous-commande. `BDTHEQUE_DB` configure également le chemin. Par défaut : `$XDG_DATA_HOME/bdtheque/inventory.sqlite3`, ou `~/.local/share/bdtheque/inventory.sqlite3`.
 
-Les ISBN-10 et ISBN-13 sont validés ; les ISBN-10 sont normalisés en ISBN-13. Les codes EAN hors livres sont refusés. La BnF est interrogée par ISBN, puis Google Books si aucune notice exploitable n’est trouvée ou si la BnF est indisponible. Chaque appel a un délai maximal de 15 secondes ; une fiche n’est retenue que si son ISBN correspond. La disponibilité réelle des métadonnées dépend du service. L’ISBN est transmis aux services interrogés lors de la recherche ; `--offline` évite cet appel.
+Les ISBN-10 et ISBN-13 sont validés ; les ISBN-10 sont normalisés en ISBN-13. Les codes EAN hors livres sont refusés. La BnF est interrogée par ISBN, puis Open Library et Google Books tant que des champs bibliographiques manquent. Chaque source complète les champs vides sans remplacer les valeurs des sources précédentes. Les sources ayant contribué sont indiquées dans `source` ; les erreurs des autres sources apparaissent dans `warning`, même si une fiche partielle est trouvée. Chaque appel a un délai maximal de 15 secondes ; une fiche n’est retenue que si son ISBN correspond. La disponibilité réelle des métadonnées dépend du service. L’ISBN est transmis aux services interrogés lors de la recherche ; `--offline` évite cet appel.
 
 `enrich ID` complète les champs vides (titre, auteurs, éditeur, date) de l’édition de cet exemplaire sans écraser les champs renseignés. Les autres exemplaires de cette édition en bénéficient aussi. La fiche reste à vérifier. Aucun exemplaire n’est créé. Les séries et tomes restent manuels. Il n’y a pas encore de cache, d’enrichissement par lot ni de nouvelle tentative automatique après un HTTP 429.
 
 Une absence de résultat ou une panne réseau conserve une fiche à compléter avec un avertissement. Toutes les nouvelles éditions sont à vérifier. Série et tome se renseignent explicitement : ils ne sont pas déduits du titre. Un doublon est refusé sauf avec `--allow-duplicate`, qui crée un second exemplaire de la même édition.
 
 Les titres, auteurs, éditeurs, dates, séries et tomes sont communs aux exemplaires d’une édition : `edit` les modifie pour tous. L’emplacement, l’état, les notes et le statut de lecture sont propres à l’exemplaire. `remove` supprime uniquement l’exemplaire, sans confirmation interactive, et garde sa fiche d’édition.
+
+## Configurer une clé Google Books
+
+La clé est facultative pour lancer le CLI, mais les appels Google Books sans clé peuvent être refusés (HTTP 429). La BnF et Open Library n’utilisent pas cette clé.
+
+1. Ouvrir la [console Google Cloud](https://console.cloud.google.com/) et créer ou sélectionner un projet, par exemple `bdtheque`.
+2. Dans **API et services → Bibliothèque**, rechercher **Books API** (`books.googleapis.com`) et l’activer pour ce projet.
+3. Dans **API et services → Identifiants**, choisir **Créer des identifiants → Clé API**. Une clé standard suffit ; aucun compte de service ni consentement OAuth n’est nécessaire pour ces recherches publiques.
+4. Modifier la clé : dans **Restrictions relatives aux API**, sélectionner **Restreindre la clé**, puis **Books API**. Les restrictions par référent HTTP conviennent aux sites web, pas à ce CLI. Une restriction par adresse IP est possible si votre adresse IP publique est fixe.
+5. Dans la page **Books API → Quotas et limites du système**, vérifier le quota de requêtes du projet. Une clé ne garantit pas un quota disponible : si la limite journalière est à zéro ou épuisée, vérifier le projet et les possibilités d’ajustement dans la console.
+
+Dans Bash, saisir la clé sans l’afficher ni l’inscrire dans l’historique :
+
+```bash
+read -r -s -p "Clé Google Books : " GOOGLE_BOOKS_API_KEY
+printf '\n'
+export GOOGLE_BOOKS_API_KEY
+python3 -m bdtheque lookup 9782808500487
+```
+
+La variable reste disponible dans ce terminal et ses processus enfants. Vous pouvez aussi créer un fichier `.env` dans le dossier depuis lequel vous lancez le CLI, en vous aidant de `.env.example` :
+
+```dotenv
+GOOGLE_BOOKS_API_KEY=votre_cle_google_books
+```
+
+Au démarrage, le CLI charge ce fichier avec `python-dotenv`, avant de lire sa configuration. Les variables déjà présentes dans l’environnement sont prioritaires, y compris si elles sont vides. Aucun fichier parent n’est recherché. Le fichier `.env` est ignoré par Git. Ne pas mettre la vraie clé dans `.env.example`, un commit ou les notes des albums. Le CLI transmet la clé à Google via HTTPS.
+
+`lookup` consulte les sources dans l’ordre habituel et peut s’arrêter avant Google si les autres sources ont fourni tous les champs. Pour tester uniquement Google Books, sans modifier l’inventaire :
+
+```bash
+python3 - <<'PYTHON'
+import json
+from dotenv import load_dotenv
+from bdtheque.cli import lookup_google
+load_dotenv(".env", override=False)
+print(json.dumps(lookup_google("9782808500487"), ensure_ascii=False, indent=2))
+PYTHON
+```
+
+Un résultat `null` indique une absence de correspondance ISBN, pas une erreur d’authentification. Un HTTP 400/403 invite à vérifier la clé, l’activation de Books API et ses restrictions ; un HTTP 429 invite à consulter les quotas du projet. Ne pas publier une URL de requête contenant `key=...` lors d’un diagnostic.
+
+Références : [utilisation de Books API et clés](https://developers.google.com/books/docs/v1/using#APIKey), [gestion et restrictions des clés Google Cloud](https://cloud.google.com/docs/authentication/api-keys).
 
 ## Agent IA
 

@@ -7,7 +7,7 @@ name = "bdtheque-cli"
 version = "0.1.0"
 description = "Inventaire local de BD physiques par ISBN"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = ["python-dotenv>=1.0,<2"]
 
 [project.scripts]
 bdtheque = "bdtheque.cli:main"

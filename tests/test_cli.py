@@ -1,11 +1,14 @@
 import contextlib
 import io
 import json
+import os
+import urllib.error
+import urllib.parse
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from bdtheque.cli import main, normalize_isbn, InventoryError, lookup, lookup_bnf, lookup_google
+from bdtheque.cli import main, normalize_isbn, InventoryError, lookup, lookup_bnf, lookup_google, lookup_openlibrary
 
 
 class InventoryTests(unittest.TestCase):
@@ -19,6 +22,25 @@ class InventoryTests(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), patch('sys.stdin', io.StringIO(stdin or '')):
             code = main(['--db', self.db, '--json', *args])
         return code, out.getvalue(), err.getvalue()
+
+    def test_dotenv_loading_before_configuration_and_environment_priority(self):
+        env_dir = Path(self.tmp.name)
+        (env_dir / '.env').write_text('GOOGLE_BOOKS_API_KEY=file-key\nBDTHEQUE_DB=dotenv.db\n')
+        for existing, expected in ((None, 'file-key'), ('shell-key', 'shell-key'), ('', '')):
+            with patch.dict(os.environ, {}, clear=True), \
+                 patch('bdtheque.cli.Path.cwd', return_value=env_dir), \
+                 patch('bdtheque.cli.run', return_value=0) as run:
+                if existing is not None:
+                    os.environ['GOOGLE_BOOKS_API_KEY'] = existing
+                self.assertEqual(main(['list']), 0)
+                self.assertEqual(os.environ['GOOGLE_BOOKS_API_KEY'], expected)
+                self.assertEqual(run.call_args.args[0].db, 'dotenv.db')
+        (env_dir / '.env').unlink()
+        with patch.dict(os.environ, {}, clear=True), \
+             patch('bdtheque.cli.Path.cwd', return_value=env_dir), \
+             patch('bdtheque.cli.run', return_value=0):
+            self.assertEqual(main(['list']), 0)
+            self.assertNotIn('GOOGLE_BOOKS_API_KEY', os.environ)
 
     def test_isbn(self):
         self.assertEqual(normalize_isbn('0-306-40615-2'), '9780306406157')
@@ -65,6 +87,20 @@ class InventoryTests(unittest.TestCase):
         with patch('urllib.request.urlopen', return_value=response):
             self.assertIsNone(lookup_google('9780306406157'))
 
+    def test_google_api_key_configuration_and_redaction(self):
+        for key in ('test-secret', ''):
+            with patch.dict('os.environ', {'GOOGLE_BOOKS_API_KEY': key}), \
+                 patch('urllib.request.urlopen', return_value=io.StringIO('{"items": []}')) as request:
+                self.assertIsNone(lookup_google('9780306406157'))
+                query = urllib.parse.parse_qs(urllib.parse.urlsplit(request.call_args.args[0].full_url).query)
+                self.assertEqual(query.get('key'), [key] if key else None)
+                self.assertEqual(query['q'], ['isbn:9780306406157'])
+        with patch.dict('os.environ', {'GOOGLE_BOOKS_API_KEY': 'test-secret'}), \
+             patch('urllib.request.urlopen', side_effect=urllib.error.URLError('https://example.org/?key=test-secret')):
+            with self.assertRaises(InventoryError) as error:
+                lookup_google('9780306406157')
+            self.assertNotIn('test-secret', str(error.exception))
+
     def test_bnf_isbn_and_fields(self):
         xml = '<root xmlns:m="info:lc/xmlns/marcxchange-v2"><m:record>'
         for tag, code, text in [('010', 'a', '0-306-40615-2'),
@@ -80,14 +116,38 @@ class InventoryTests(unittest.TestCase):
             self.assertIsNone(lookup_bnf('9783161484100'))
 
     def test_lookup_fallback(self):
-        metadata = {'title': 'Secours', 'source': 'google-books'}
+        metadata = {'title': 'Secours', 'authors': 'Auteur', 'publisher': 'Éditeur',
+                    'published_date': '2020', 'source': 'google-books'}
         with patch('bdtheque.cli.lookup_bnf', side_effect=InventoryError('HTTP 429')), \
+             patch('bdtheque.cli.lookup_openlibrary', return_value=None), \
              patch('bdtheque.cli.lookup_google', return_value=metadata):
-            self.assertEqual(lookup('9780306406157'), metadata)
+            result = lookup('9780306406157')
+            self.assertEqual(result['title'], metadata['title'])
+            self.assertIn('HTTP 429', result['warning'])
         with patch('bdtheque.cli.lookup_bnf', return_value=metadata), \
              patch('bdtheque.cli.lookup_google') as google:
             self.assertEqual(lookup('9780306406157'), metadata)
             google.assert_not_called()
+
+    def test_lookup_merges_partial_sources_without_overwriting(self):
+        with patch('bdtheque.cli.lookup_bnf', return_value={'title': 'Nanbanjin', 'source': 'bnf'}), \
+             patch('bdtheque.cli.lookup_openlibrary', return_value={'title': 'Autre titre', 'authors': 'Auteur', 'source': 'open-library'}), \
+             patch('bdtheque.cli.lookup_google', side_effect=InventoryError('HTTP 429')):
+            result = lookup('9782808500487')
+        self.assertEqual(result['title'], 'Nanbanjin')
+        self.assertEqual(result['authors'], 'Auteur')
+        self.assertEqual(result['source'], 'bnf, open-library')
+        self.assertIn('429', result['warning'])
+
+    def test_openlibrary_checks_isbn(self):
+        info = {'title': 'Titre', 'identifiers': {'isbn_10': ['0306406152']},
+                'authors': [{'name': 'Auteur'}], 'publishers': [{'name': 'Éditeur'}]}
+        key = 'ISBN:9780306406157'
+        with patch('urllib.request.urlopen', return_value=io.StringIO(json.dumps({key: info}))):
+            self.assertEqual(lookup_openlibrary('9780306406157')['authors'], 'Auteur')
+        info['identifiers'] = {'isbn_13': ['9783161484100']}
+        with patch('urllib.request.urlopen', return_value=io.StringIO(json.dumps({key: info}))):
+            self.assertIsNone(lookup_openlibrary('9780306406157'))
 
     def test_enrich_preserves_fields_and_updates_shared_edition(self):
         self.call('add', '9780306406157', '--offline', '--title', 'Titre manuel', '--location', 'Salon')
