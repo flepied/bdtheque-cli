@@ -1,0 +1,60 @@
+# Plan de développement
+
+Objectif : inventorier les BD physiques avec un CLI Python utilisable par une douchette clavier et par un agent IA.
+
+## Implémenté
+
+- [x] CLI Python sans dépendances à l’exécution.
+- [x] Stockage SQLite séparant les éditions et les exemplaires physiques.
+- [x] Validation des ISBN-10 et ISBN-13, normalisation en ISBN-13.
+- [x] Recherche de métadonnées Google Books avec vérification de l’ISBN retourné.
+- [x] Ajout manuel sans ISBN et ajout hors ligne.
+- [x] Scan en série : lecture d’un ISBN par ligne sur l’entrée standard.
+- [x] Conservation d’une fiche à compléter si le service est indisponible ou l’ISBN inconnu.
+- [x] Détection des doublons et ajout explicite d’un autre exemplaire.
+- [x] Consultation, recherche et filtres par série, emplacement et fiches à vérifier.
+- [x] Correction des métadonnées et suivi de l’emplacement, de l’état, des notes et de la lecture.
+- [x] Suppression d’un exemplaire.
+- [x] Export CSV et JSON, sorties JSON et JSONL pour l’agent.
+- [x] Documentation et skill `skills/bdtheque/SKILL.md` fourni dans le dépôt.
+- [x] Six tests automatisés réussis, avec base temporaire et service bibliographique simulé.
+- [x] Validation du format du skill.
+
+## Priorité 1 — Valider l’usage réel
+
+- [ ] Tester la recherche Google Books en direct sur plusieurs ISBN de BD possédées ; relever les fiches absentes et les erreurs d’édition.
+- [ ] Tester une douchette réelle : saisie, suffixe Entrée, scans successifs et reprise après erreur.
+- [ ] Tester l’installation dans un environnement virtuel et l’exécutable `bdtheque`.
+- [ ] Faire un inventaire pilote de quelques dizaines d’albums, incluant des albums anciens sans ISBN, des doublons et des rééditions.
+- [ ] Vérifier le parcours complet avec l’agent : ajout, correction, consultation et export à l’aide du skill.
+
+Critère de réussite : chaque exemplaire du lot pilote est retrouvé dans la base et dans l’export, avec les bonnes informations d’édition et d’emplacement.
+
+## Priorité 2 — Compléter et fiabiliser les fiches
+
+- [ ] Ajouter une commande d’enrichissement des fiches existantes à partir de leur ISBN, en préservant les corrections manuelles par défaut.
+- [ ] Permettre d’ajouter ou de corriger un ISBN sur une fiche existante, avec validation et gestion des collisions entre éditions.
+- [ ] Permettre de corriger l’association d’un exemplaire à une édition et de fusionner des fiches créées en double.
+- [ ] Évaluer la couverture Google Books sur le lot pilote avant de choisir une éventuelle source bibliographique complémentaire.
+- [ ] Décider si les couvertures apportent une utilité dans le CLI ou pour l’agent ; elles ne sont actuellement ni récupérées ni stockées.
+
+Critère de réussite : une fiche incomplète peut être finalisée sans devoir supprimer puis recréer son exemplaire.
+
+## Priorité 3 — Sauvegarde et récupération
+
+- [ ] Ajouter une commande de sauvegarde cohérente de SQLite.
+- [ ] Ajouter une restauration documentée et vérifier la récupération de tous les exemplaires.
+- [ ] Ajouter un import CSV/JSON avec validation, rapport des erreurs et règle explicite de gestion des doublons.
+- [ ] Prévoir le versionnement du schéma et les migrations avant toute évolution de la base existante.
+
+Actuellement, la sauvegarde consiste à copier la base lorsque le CLI est arrêté. Les exports sont disponibles, mais aucun import ou mécanisme de restauration dédié n’est implémenté.
+
+## Évolutions facultatives selon les besoins
+
+- [ ] Prêts : personne, date de sortie et retour.
+- [ ] Statistiques d’inventaire et aide au repérage des tomes manquants, avec un catalogue de référence suffisamment fiable.
+- [ ] Lecture d’images de codes-barres ou caméra, si la douchette clavier ne suffit pas.
+- [ ] Synchronisation entre machines.
+- [ ] Installation du skill dans l’environnement de l’agent ; il est actuellement seulement livré dans le projet.
+
+Ces évolutions ne sont pas nécessaires pour commencer un inventaire local avec une douchette.
