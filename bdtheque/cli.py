@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import os
+import re
 from pathlib import Path
 import sqlite3
 import sys
@@ -64,6 +65,56 @@ def lookup_google(isbn):
         raise InventoryError(f'Recherche bibliographique indisponible : {message}') from exc
 
 
+def bnf_authors(fields):
+    """Prefer role-aware personal access points; fall back to responsibility text."""
+    authors, seen = [], set()
+    has_personal_names = False
+    for field in fields:
+        tag = field.get('tag')
+        if tag not in ('700', '701', '702'):
+            continue
+        parts = {}
+        for node in field.findall('./{*}subfield'):
+            if node.text and node.text.strip():
+                parts.setdefault(node.get('code'), []).append(node.text.strip())
+        surname = ' '.join(parts.get('a', [])).strip(' ,;')
+        if not surname:
+            continue
+        has_personal_names = True
+        roles = set(parts.get('4', []))
+        # 070: author; 440: illustrator. Secondary contributors require a role.
+        if roles and not roles.intersection(('070', '440')):
+            continue
+        if not roles and tag == '702':
+            continue
+        given = ' '.join(parts.get('b', [])).strip(' ,;')
+        name = ' '.join(part for part in (given, surname) if part)
+        key = ' '.join(name.casefold().split())
+        if key not in seen:
+            authors.append(name)
+            seen.add(key)
+    if not has_personal_names:
+        for field in fields:
+            if field.get('tag') != '200':
+                continue
+            for node in field.findall('./{*}subfield'):
+                if node.get('code') in ('f', 'g') and node.text and node.text.strip():
+                    name = node.text.strip()
+                    key = ' '.join(name.casefold().split())
+                    if key not in seen:
+                        authors.append(name)
+                        seen.add(key)
+    return ', '.join(authors)
+
+
+def split_publication_dates(values):
+    published, deposit = [], []
+    for value in values:
+        match = re.match(r'^D\.?\s*L\.?\s+(.+)$', value.strip(), re.IGNORECASE)
+        (deposit if match else published).append(match.group(1).strip() if match else value)
+    return ', '.join(published), ', '.join(deposit)
+
+
 def lookup_bnf(isbn):
     params = {'version': '1.2', 'operation': 'searchRetrieve',
               'query': f'bib.fuzzyISBN all "{isbn}"',
@@ -92,10 +143,11 @@ def lookup_bnf(isbn):
                 continue
             title = ' '.join(values(('200',), ('a', 'h', 'i', 'e')))
             if title:
+                published, deposit = split_publication_dates(values(('210', '214'), ('d',)))
                 return {'title': title,
-                        'authors': ', '.join(values(('200',), ('f', 'g'))),
+                        'authors': bnf_authors(fields),
                         'publisher': ', '.join(values(('210', '214'), ('c',))),
-                        'published_date': ', '.join(values(('210', '214'), ('d',))),
+                        'published_date': published, 'legal_deposit': deposit,
                         'source': 'bnf'}
         return None
     except (ET.ParseError, urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
@@ -139,7 +191,7 @@ def lookup(isbn):
             result = provider(isbn)
             if result:
                 contributed = False
-                for field in METADATA_FIELDS:
+                for field in (*METADATA_FIELDS, 'legal_deposit'):
                     if not metadata.get(field) and result.get(field):
                         metadata[field] = result[field]
                         contributed = True
@@ -167,7 +219,7 @@ def enrich(db, copy_id):
     if not metadata:
         raise InventoryError('ISBN absent des sources bibliographiques')
     updates = {field: metadata[field] for field in
-               ('title', 'authors', 'publisher', 'published_date')
+               (*METADATA_FIELDS, 'legal_deposit')
                if not row[field] and metadata.get(field)}
     if updates:
         with db:
@@ -188,6 +240,10 @@ def connect(path):
     db = sqlite3.connect(path)
     db.row_factory = sqlite3.Row
     db.execute('PRAGMA foreign_keys=ON')
+    version = db.execute('PRAGMA user_version').fetchone()[0]
+    if version > 1:
+        db.close()
+        raise InventoryError('Version de base plus récente que ce CLI')
     db.executescript('''
         CREATE TABLE IF NOT EXISTS editions (
           id INTEGER PRIMARY KEY, isbn TEXT UNIQUE,
@@ -203,10 +259,24 @@ def connect(path):
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
     ''')
+    # Version 1 separates legal-deposit mentions without discarding their value.
+    if version < 1:
+        with db:
+            db.execute('BEGIN')
+            columns = {row['name'] for row in db.execute('PRAGMA table_info(editions)')}
+            if 'legal_deposit' not in columns:
+                db.execute("ALTER TABLE editions ADD COLUMN legal_deposit TEXT NOT NULL DEFAULT ''")
+            for row in db.execute('SELECT id,published_date,legal_deposit FROM editions').fetchall():
+                published, deposit = split_publication_dates([row['published_date']])
+                if deposit:
+                    combined = ', '.join(dict.fromkeys(v for v in (row['legal_deposit'], deposit) if v))
+                    db.execute('UPDATE editions SET published_date=?,legal_deposit=? WHERE id=?',
+                               (published, combined, row['id']))
+            db.execute('PRAGMA user_version=1')
     return db
 
 
-FIELDS = 'c.id, c.edition_id, e.isbn, e.title, e.authors, e.publisher, e.published_date, e.series, e.volume, e.source, e.needs_review, c.location, c.condition, c.notes, c.is_read, c.created_at'
+FIELDS = 'c.id, c.edition_id, e.isbn, e.title, e.authors, e.publisher, e.published_date, e.legal_deposit, e.series, e.volume, e.source, e.needs_review, c.location, c.condition, c.notes, c.is_read, c.created_at'
 
 
 def get_copy(db, copy_id):
@@ -240,9 +310,9 @@ def add(db, args, isbn):
             title = args.title or metadata.get('title', '')
             if not isbn and not title:
                 raise InventoryError('--title est requis pour un album sans ISBN')
-            edition_id = db.execute('INSERT INTO editions (isbn,title,authors,publisher,published_date,series,volume,source) VALUES (?,?,?,?,?,?,?,?)',
+            edition_id = db.execute('INSERT INTO editions (isbn,title,authors,publisher,published_date,legal_deposit,series,volume,source) VALUES (?,?,?,?,?,?,?,?,?)',
                 (isbn, title, args.authors or metadata.get('authors', ''), metadata.get('publisher', ''),
-                 metadata.get('published_date', ''), args.series or '', args.volume or '', metadata.get('source', 'manual'))).lastrowid
+                 metadata.get('published_date', ''), metadata.get('legal_deposit', ''), args.series or '', args.volume or '', metadata.get('source', 'manual'))).lastrowid
         copy_id = db.execute('INSERT INTO copies (edition_id,location,condition,notes) VALUES (?,?,?,?)',
                              (edition_id, args.location, args.condition, args.notes)).lastrowid
     result = get_copy(db, copy_id)
@@ -275,7 +345,7 @@ def parser():
         sub = subs.add_parser(name)
         sub.add_argument('id', type=int, help='Identifiant d’exemplaire')
         if name == 'edit':
-            for field in ('title', 'authors', 'publisher', 'published-date', 'series', 'volume', 'location', 'condition', 'notes'):
+            for field in ('title', 'authors', 'publisher', 'published-date', 'legal-deposit', 'series', 'volume', 'location', 'condition', 'notes'):
                 sub.add_argument('--' + field)
             sub.add_argument('--read', choices=('yes', 'no'))
             sub.add_argument('--reviewed', action='store_true')
@@ -326,7 +396,7 @@ def run(args):
         elif args.command == 'edit':
             row = get_copy(db, args.id)
             with db:
-                for field in ('title', 'authors', 'publisher', 'published_date', 'series', 'volume'):
+                for field in ('title', 'authors', 'publisher', 'published_date', 'legal_deposit', 'series', 'volume'):
                     value = getattr(args, field)
                     if value is not None:
                         db.execute(f'UPDATE editions SET {field}=? WHERE id=?', (value, row['edition_id']))

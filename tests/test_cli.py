@@ -2,13 +2,14 @@ import contextlib
 import io
 import json
 import os
+import sqlite3
 import urllib.error
 import urllib.parse
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from bdtheque.cli import main, normalize_isbn, InventoryError, lookup, lookup_bnf, lookup_google, lookup_openlibrary
+from bdtheque.cli import main, normalize_isbn, InventoryError, lookup, lookup_bnf, lookup_google, lookup_openlibrary, connect
 
 
 class InventoryTests(unittest.TestCase):
@@ -112,8 +113,90 @@ class InventoryTests(unittest.TestCase):
             result = lookup_bnf('9780306406157')
         self.assertEqual(result['title'], 'Titre BnF')
         self.assertEqual(result['publisher'], 'Éditeur')
+        self.assertEqual(result['published_date'], '')
+        self.assertEqual(result['legal_deposit'], '2020')
         with patch('urllib.request.urlopen', return_value=io.StringIO(xml)):
             self.assertIsNone(lookup_bnf('9783161484100'))
+
+    def test_bnf_personal_names_roles_and_deduplication(self):
+        xml = """<root xmlns:m="info:lc/xmlns/marcxchange-v2"><m:record>
+          <m:datafield tag="010"><m:subfield code="a">9780306406157</m:subfield></m:datafield>
+          <m:datafield tag="200"><m:subfield code="a">Album</m:subfield>
+            <m:subfield code="f">texte de Claude Ponti</m:subfield>
+            <m:subfield code="g">traduit par Traduction</m:subfield></m:datafield>
+          <m:datafield tag="700"><m:subfield code="a">Ponti,</m:subfield>
+            <m:subfield code="b">Claude</m:subfield><m:subfield code="f">1948-....</m:subfield>
+            <m:subfield code="4">070</m:subfield></m:datafield>
+          <m:datafield tag="701"><m:subfield code="a">Ponti</m:subfield>
+            <m:subfield code="b">Claude</m:subfield><m:subfield code="4">440</m:subfield></m:datafield>
+          <m:datafield tag="701"><m:subfield code="a">Coauteur</m:subfield>
+            <m:subfield code="b">Camille</m:subfield></m:datafield>
+          <m:datafield tag="702"><m:subfield code="a">Dessin</m:subfield>
+            <m:subfield code="b">Dominique</m:subfield><m:subfield code="4">730</m:subfield>
+            <m:subfield code="4">440</m:subfield></m:datafield>
+          <m:datafield tag="702"><m:subfield code="a">Traduction</m:subfield>
+            <m:subfield code="4">730</m:subfield></m:datafield>
+          <m:datafield tag="701"><m:subfield code="a">Préface</m:subfield>
+            <m:subfield code="4">080</m:subfield></m:datafield>
+          <m:datafield tag="702"><m:subfield code="a">Rôle inconnu</m:subfield></m:datafield>
+        </m:record></root>"""
+        with patch('urllib.request.urlopen', return_value=io.StringIO(xml)):
+            result = lookup_bnf('9780306406157')
+        self.assertEqual(result['authors'], 'Claude Ponti, Camille Coauteur, Dominique Dessin')
+
+    def test_bnf_excluded_roles_do_not_return_via_responsibility(self):
+        xml = """<root><record>
+          <datafield tag="010"><subfield code="a">9780306406157</subfield></datafield>
+          <datafield tag="200"><subfield code="a">Album</subfield>
+            <subfield code="g">traduit par Camille</subfield></datafield>
+          <datafield tag="702"><subfield code="a">Camille</subfield>
+            <subfield code="4">730</subfield></datafield>
+        </record></root>"""
+        with patch('urllib.request.urlopen', return_value=io.StringIO(xml)):
+            self.assertEqual(lookup_bnf('9780306406157')['authors'], '')
+
+    def test_legacy_deposit_migration_is_idempotent(self):
+        # Reproduce the original schema, before legal_deposit and user_version.
+        with sqlite3.connect(self.db) as db:
+            db.execute("""CREATE TABLE editions (
+                id INTEGER PRIMARY KEY, isbn TEXT UNIQUE,
+                title TEXT NOT NULL DEFAULT '', authors TEXT NOT NULL DEFAULT '',
+                publisher TEXT NOT NULL DEFAULT '', published_date TEXT NOT NULL DEFAULT '',
+                series TEXT NOT NULL DEFAULT '', volume TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'manual', needs_review INTEGER NOT NULL DEFAULT 1)""")
+            db.execute("INSERT INTO editions (id,title,published_date) VALUES (1,'Album','DL 2025')")
+            db.execute("INSERT INTO editions (id,title,published_date) VALUES (2,'Autre','2026-09-04')")
+        db.close()
+        for _ in range(2):
+            db = connect(self.db)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 1)
+            row = db.execute('SELECT * FROM editions WHERE id=1').fetchone()
+            self.assertEqual(row['published_date'], '')
+            self.assertEqual(row['legal_deposit'], '2025')
+            self.assertEqual(db.execute('SELECT published_date FROM editions WHERE id=2').fetchone()[0], '2026-09-04')
+            db.close()
+
+    def test_deposit_does_not_prevent_publication_lookup(self):
+        with patch('bdtheque.cli.lookup_bnf', return_value={
+                'title': 'Silent Jenny', 'authors': 'Mathieu Bablet', 'publisher': 'Rue de Sèvres',
+                'published_date': '', 'legal_deposit': '2025', 'source': 'bnf'}), \
+             patch('bdtheque.cli.lookup_openlibrary', return_value={
+                'published_date': '2025-10-15', 'source': 'open-library'}), \
+             patch('bdtheque.cli.lookup_google') as google:
+            metadata = lookup('9782810208005')
+        self.assertEqual(metadata['published_date'], '2025-10-15')
+        self.assertEqual(metadata['legal_deposit'], '2025')
+        google.assert_not_called()
+        with patch('bdtheque.cli.lookup', return_value=metadata):
+            result = json.loads(self.call('add', '9782810208005')[1])
+        self.assertEqual(result['published_date'], '2025-10-15')
+        self.assertEqual(result['legal_deposit'], '2025')
+        self.call('edit', '1', '--published-date', '2025', '--legal-deposit', '2026')
+        with patch('bdtheque.cli.lookup', return_value=metadata):
+            result = json.loads(self.call('enrich', '1')[1])
+        self.assertEqual(result['published_date'], '2025')
+        self.assertEqual(result['legal_deposit'], '2026')
+        self.assertIn('legal_deposit', self.call('export', '--format', 'csv')[1])
 
     def test_lookup_fallback(self):
         metadata = {'title': 'Secours', 'authors': 'Auteur', 'publisher': 'Éditeur',

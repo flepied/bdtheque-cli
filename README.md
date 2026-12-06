@@ -51,11 +51,17 @@ python3 -m bdtheque remove 1
 
 Les ISBN-10 et ISBN-13 sont validés ; les ISBN-10 sont normalisés en ISBN-13. Les codes EAN hors livres sont refusés. La BnF est interrogée par ISBN, puis Open Library et Google Books tant que des champs bibliographiques manquent. Chaque source complète les champs vides sans remplacer les valeurs des sources précédentes. Les sources ayant contribué sont indiquées dans `source` ; les erreurs des autres sources apparaissent dans `warning`, même si une fiche partielle est trouvée. Chaque appel a un délai maximal de 15 secondes ; une fiche n’est retenue que si son ISBN correspond. La disponibilité réelle des métadonnées dépend du service. L’ISBN est transmis aux services interrogés lors de la recherche ; `--offline` évite cet appel.
 
-`enrich ID` complète les champs vides (titre, auteurs, éditeur, date) de l’édition de cet exemplaire sans écraser les champs renseignés. Les autres exemplaires de cette édition en bénéficient aussi. La fiche reste à vérifier. Aucun exemplaire n’est créé. Les séries et tomes restent manuels. Il n’y a pas encore de cache, d’enrichissement par lot ni de nouvelle tentative automatique après un HTTP 429.
+`enrich ID` complète les champs vides (titre, auteurs, éditeur, date de parution, dépôt légal) de l’édition de cet exemplaire sans écraser les champs renseignés. Les autres exemplaires de cette édition en bénéficient aussi. La fiche reste à vérifier. Aucun exemplaire n’est créé. Les séries et tomes restent manuels. Il n’y a pas encore de cache, d’enrichissement par lot ni de nouvelle tentative automatique après un HTTP 429.
 
 Une absence de résultat ou une panne réseau conserve une fiche à compléter avec un avertissement. Toutes les nouvelles éditions sont à vérifier. Série et tome se renseignent explicitement : ils ne sont pas déduits du titre. Un doublon est refusé sauf avec `--allow-duplicate`, qui crée un second exemplaire de la même édition.
 
 Les titres, auteurs, éditeurs, dates, séries et tomes sont communs aux exemplaires d’une édition : `edit` les modifie pour tous. L’emplacement, l’état, les notes et le statut de lecture sont propres à l’exemplaire. `remove` supprime uniquement l’exemplaire, sans confirmation interactive, et garde sa fiche d’édition.
+
+Les dates sont séparées : `published_date` désigne la parution, et `legal_deposit` le dépôt légal. Par exemple, la mention BnF `DL 2025` donne `legal_deposit: "2025"` et laisse la parution vide pour qu’une autre source puisse la compléter. Une année seule reste une année : aucun jour ni mois n’est inventé. `created_at` est la date de saisie de l’exemplaire, en UTC.
+
+À la première ouverture, les bases existantes passent automatiquement au schéma version 1 : ajout de `legal_deposit` et transfert des mentions `DL …` depuis `published_date`, sans supprimer leur contenu. Les autres dates restent inchangées. Ces deux champs figurent dans `show` et les exports CSV/JSON. Ils se corrigent avec `edit ID --published-date 2025-10-15 --legal-deposit 2025`. Une date de parution déjà renseignée n’est pas remplacée par `enrich`.
+
+La lecture des auteurs BnF privilégie les points d’accès UNIMARC 700/701/702 : auteurs (070) et illustrateurs (440), avec dédoublonnage des noms. Sans code de fonction, seuls les points d’accès principaux 700/701 sont retenus. Les noms sont affichés prénom puis nom, sans dates biographiques. Les mentions de responsabilité 200$f/$g servent de repli quand aucun nom de personne structuré n’est présent ; ce texte peut encore inclure des rôles et doit être vérifié. Les autres contributeurs ne sont pas ajoutés comme auteurs sur la seule base de leur présence dans la notice.
 
 ## Configurer une clé Google Books
 
@@ -103,6 +109,8 @@ Références : [utilisation de Books API et clés](https://developers.google.com
 ## Agent IA
 
 Le skill se trouve dans `skills/bdtheque/SKILL.md`. Il est fourni dans le dépôt et n’est pas installé globalement. On peut demander à l’agent de lire ce fichier ou copier son dossier dans le répertoire de skills de l’agent.
+
+Pour les fiches restant incomplètes, le skill décrit un complément par recherche web réalisé par l’agent : correspondance ISBN exacte, sources officielles privilégiées, préservation des corrections et ajout de justificatifs datés avec URL dans les notes. Ce parcours n’est pas automatisé dans `enrich`. Les justificatifs sont propres à l’exemplaire ; les champs bibliographiques complétés restent partagés par l’édition.
 
 Avec `--json`, les résultats sont en JSON ; `scan` émet un objet par ligne (JSONL), y compris ses erreurs par code scanné. Les erreurs générales vont sur stderr. Codes de sortie : 0 succès, 1 erreur opérationnelle ou scan partiellement échoué, 2 arguments invalides.
 
